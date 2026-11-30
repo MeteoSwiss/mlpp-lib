@@ -10,7 +10,8 @@ on:
 
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Python 3.9 is not available for ubuntu-latest (26.04) runners
+    runs-on: ubuntu-24.04
     strategy:
       fail-fast: false
       matrix:
