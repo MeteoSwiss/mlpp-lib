@@ -192,6 +192,25 @@ RUNS = [
             {"EnsembleMetrics": {"thresholds": [0, 1, 2]}},
         ],
     },
+    # random batches and a validation subset
+    {
+        "features": ["coe:x1"],
+        "targets": ["obs:y1"],
+        "normalizer": {"default": "MinMaxScaler"},
+        "model": {
+            "fully_connected_network": {
+                "hidden_layers": [10],
+                "probabilistic_layer": "Normal",
+            }
+        },
+        "loss": "CRPSNormal",
+        "shuffle": "batch",
+        "batch_size": 64,
+        "steps_per_epoch": 5,
+        "validation_samples": 100,
+        "seed": 1,
+        "callbacks": [{"EnsembleMetrics": {"thresholds": [0]}}],
+    },
     # with combined loss and legacy names
     {
         "features": ["coe:x1"],

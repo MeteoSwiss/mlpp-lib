@@ -562,13 +562,19 @@ class DataLoader(keras.utils.Sequence):
         The `Dataset` object.
     batch_size: integer
         Size of each batch.
-    shuffle: bool
-        Enable or disable shuffling before each iteration.
+    shuffle: bool or "batch"
+        Enable or disable shuffling before each iteration. With "batch", every batch
+        is drawn at random (with replacement) from the whole dataset instead, and the
+        dataset is never reshuffled: much cheaper for large datasets of which an epoch
+        only uses a part (`steps_per_epoch`).
     block_size: int
         Use to define the size of sample blocks, so that during shuffling indices within
         each block stay in their original order, but the blocks themselves are shuffled.
         Default value is 1, which is equivalent to a normal shuffling. This parameter
         is ignored if `shuffle=False`.
+    seed: int, optional
+        Seed of the shuffling and of the random batches (`shuffle="batch"`). If None,
+        it is drawn from NumPy's global random state.
 
 
     Example:
@@ -586,12 +592,14 @@ class DataLoader(keras.utils.Sequence):
         self,
         dataset: Dataset,
         batch_size: int,
-        shuffle: bool = True,
+        shuffle: bool | str = True,
         block_size: int = 1,
         seed: Optional[int] = 0,
         **kwargs,
     ):
         super().__init__(**kwargs)
+        if shuffle not in (True, False, "batch"):
+            raise ValueError(f"shuffle must be True, False or 'batch', got {shuffle!r}")
         self.dataset = dataset
         self.batch_size = batch_size
         self.shuffle = shuffle
@@ -599,6 +607,8 @@ class DataLoader(keras.utils.Sequence):
         self.num_samples = len(self.dataset.x)
         self._num_batches = int(np.ceil(self.num_samples / batch_size))
         self._indices = np.arange(self.num_samples)
+        if seed is None:
+            seed = np.random.randint(2**31)
         self._rng = np.random.default_rng(seed)
         self._reset()
 
@@ -613,7 +623,14 @@ class DataLoader(keras.utils.Sequence):
         if index >= self._num_batches:
             self._reset()
             raise IndexError
-        indices = self._indices[index * self.batch_size : (index + 1) * self.batch_size]
+        if self.shuffle == "batch":
+            indices = sample_indices(
+                self._rng, self.num_samples, self.batch_size, self.block_size
+            )
+        else:
+            indices = self._indices[
+                index * self.batch_size : (index + 1) * self.batch_size
+            ]
         output = [self.dataset.x[indices], self.dataset.y[indices]]
         if self.dataset.w is not None:
             output.append(self.dataset.w[indices])
@@ -642,8 +659,41 @@ class DataLoader(keras.utils.Sequence):
     def _reset(self) -> None:
         """Reset iterator and shuffles data if needed"""
         self.index = 0
-        if self.shuffle:
+        if self.shuffle is True:
             self._shuffle_indices()
+
+
+def sample_indices(
+    rng: np.random.Generator,
+    num_samples: int,
+    size: int,
+    block_size: int = 1,
+    replace: bool = True,
+) -> np.ndarray:
+    """Sorted random indices of about `size` samples out of `num_samples`, drawn as
+    whole blocks of `block_size` consecutive samples (an incomplete last block is
+    never drawn)."""
+    num_blocks = num_samples // block_size
+    num_draws = max(1, size // block_size)
+    if replace:
+        blocks = rng.integers(0, num_blocks, num_draws)
+    else:
+        blocks = rng.choice(num_blocks, min(num_draws, num_blocks), replace=False)
+    blocks.sort()
+    return (blocks[:, None] * block_size + np.arange(block_size)).ravel()
+
+
+def subset(dataset: Dataset, indices: np.ndarray) -> Dataset:
+    """Stacked `Dataset` with only the samples at `indices` (without coords and mask)."""
+    return Dataset(
+        np.take(dataset.x, indices, 0),
+        dims=dataset.dims,
+        coords={},
+        features=dataset.features,
+        targets=dataset.targets,
+        y=None if dataset.y is None else np.take(dataset.y, indices, 0),
+        w=None if dataset.w is None else np.take(dataset.w, indices, 0),
+    )
 
 
 class DataFilter:

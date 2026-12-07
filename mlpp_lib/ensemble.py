@@ -58,18 +58,12 @@ def sortby(
         output_array = output_array.expand_dims("dummy")
     dai = []
     axis = list(output_array.dims).index(dim)
+    kind = _sort_kind(output_array.dtype)
     for i in range(output_array[loop_dim].size):
         sub_data = output_array.isel({loop_dim: slice(i, i + 1)})
-        random_noise = np.random.random(sub_data.shape) / 1e10
-        ind = np.lexsort((random_noise, sub_data), axis=axis)
         dai.append(
-            xr.apply_ufunc(
-                np.take_along_axis,
-                sub_data,
-                kwargs={"indices": ind, "axis": axis},
-            )
+            xr.apply_ufunc(np.sort, sub_data, kwargs={"axis": axis, "kind": kind})
         )
-    del random_noise
     output_array = xr.concat(dai, loop_dim, join="override")
 
     if loop_dim == "dummy":
@@ -83,6 +77,15 @@ def sortby(
     output_array[dim] = (ranks - b) / (ens_size + 1 - 2 * b)
 
     return output_array.rename({dim: "rank"}).astype(dtype_input)
+
+
+def _sort_kind(dtype: np.dtype) -> str:
+    """Pick the fastest np.sort kind for the dtype; the sorted values do not depend on it.
+
+    For integers of 16 bits or less, "stable" is a radix sort (~8x faster than the default
+    on int16 wind directions); for floats the default (SIMD quicksort) is ~10x faster than "stable".
+    """
+    return "stable" if np.issubdtype(dtype, np.integer) and dtype.itemsize <= 2 else "quicksort"
 
 
 def equidistant_resampling(
