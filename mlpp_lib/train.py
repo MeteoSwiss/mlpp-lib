@@ -2,10 +2,11 @@ import logging
 from pprint import pformat
 from typing import Optional
 
+import numpy as np
 import tensorflow as tf
 
 from mlpp_lib.callbacks import TimeHistory, EnsembleMetrics
-from mlpp_lib.datasets import DataLoader, DataModule
+from mlpp_lib.datasets import DataLoader, DataModule, sample_indices, subset
 
 from mlpp_lib.utils import (
     get_callback,
@@ -15,7 +16,6 @@ from mlpp_lib.utils import (
     get_optimizer,
     process_out_bias_init,
 )
-
 
 LOGGER = logging.getLogger(__name__)
 
@@ -74,21 +74,6 @@ def train(
     model.compile(optimizer=optimizer, loss=loss, metrics=metrics)
     model.summary(print_fn=LOGGER.info)
 
-    # callbacks
-    if callbacks is None:
-        callbacks = []
-
-    for callback in cfg.get("callbacks", []):
-        callback_instance = get_callback(callback)
-
-        if isinstance(callback_instance, EnsembleMetrics):
-            callback_instance.add_validation_data((datamodule.val.x, datamodule.val.y))
-
-        callbacks.append(callback_instance)
-
-    time_callback = TimeHistory()
-    callbacks.append(time_callback)
-
     batch_size = cfg.get("batch_size", 1024)
     if datamodule.group_samples is not None:
         block_size = list(datamodule.group_samples.values())[0]
@@ -97,14 +82,41 @@ def train(
     # modify batch_size so that it becomes a multiple of block_size
     batch_size = (batch_size // block_size) * block_size
 
+    # validate on a fixed random subset of the validation samples, if requested
+    val_dataset = datamodule.val
+    validation_samples = cfg.get("validation_samples")
+    if validation_samples is not None and validation_samples < len(val_dataset.x):
+        rng = np.random.default_rng(cfg.get("seed", 0))
+        indices = sample_indices(
+            rng, len(val_dataset.x), validation_samples, block_size, replace=False
+        )
+        val_dataset = subset(val_dataset, indices)
+        LOGGER.info(f"Validate on {len(indices)} of {len(datamodule.val.x)} samples.")
+
+    # callbacks
+    if callbacks is None:
+        callbacks = []
+
+    for callback in cfg.get("callbacks", []):
+        callback_instance = get_callback(callback)
+
+        if isinstance(callback_instance, EnsembleMetrics):
+            callback_instance.add_validation_data((val_dataset.x, val_dataset.y))
+
+        callbacks.append(callback_instance)
+
+    time_callback = TimeHistory()
+    callbacks.append(time_callback)
+
     train_dataloader = DataLoader(
         datamodule.train,
         batch_size=batch_size,
         shuffle=cfg.get("shuffle", True),
         block_size=block_size,
+        seed=cfg.get("seed"),
     )
     val_dataloader = DataLoader(
-        datamodule.val,
+        val_dataset,
         batch_size=batch_size,
         shuffle=False,
         block_size=block_size,

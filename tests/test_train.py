@@ -12,7 +12,6 @@ from mlpp_lib.datasets import DataModule, DataSplitter
 
 from .test_model_selection import ValidDataSplitterOptions
 
-
 RUNS = [
     # minimal set of parameters
     {
@@ -100,6 +99,25 @@ RUNS = [
             {"ReduceLROnPlateau": {"patience": 1, "verbose": 1}},
             {"EnsembleMetrics": {"thresholds": [0, 1, 2]}},
         ],
+    },
+    # random batches and a validation subset
+    {
+        "features": ["coe:x1"],
+        "targets": ["obs:y1"],
+        "normalizer": {"default": "MinMaxScaler"},
+        "model": {
+            "fully_connected_network": {
+                "hidden_layers": [10],
+                "probabilistic_layer": "IndependentNormal",
+            }
+        },
+        "loss": "crps_energy",
+        "shuffle": "batch",
+        "batch_size": 64,
+        "steps_per_epoch": 5,
+        "validation_samples": 100,
+        "seed": 1,
+        "callbacks": [{"EnsembleMetrics": {"thresholds": [0]}}],
     },
     # with multiscale CRPS loss
     {

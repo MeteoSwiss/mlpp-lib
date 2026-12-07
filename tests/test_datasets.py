@@ -5,7 +5,7 @@ import pytest
 import xarray as xr
 import numpy as np
 
-from mlpp_lib.datasets import Dataset, DataModule
+from mlpp_lib.datasets import DataLoader, Dataset, DataModule, sample_indices, subset
 from mlpp_lib.model_selection import DataSplitter
 from mlpp_lib.normalizers import DataTransformer
 from .test_model_selection import ValidDataSplitterOptions
@@ -301,3 +301,52 @@ class TestDataset:
         assert ds_pred.sizes["realization"] == n_samples
         assert all([ds_pred.sizes[c] == ds.coords[c].size for c in ds.coords])
         assert list(ds_pred.data_vars) == targets
+
+
+class TestDataLoader:
+
+    @pytest.fixture
+    def dataset(self):
+        n = 1000
+        x = np.arange(n * 2, dtype="float32").reshape(n, 2)
+        y = np.arange(n, dtype="float32")[:, None]
+        w = np.ones(n, dtype="float32")
+        return Dataset(x, dims=["s", "v"], coords={}, y=y, w=w)
+
+    @pytest.mark.parametrize("block_size", [1, 4])
+    def test_sample_indices(self, block_size):
+        rng = np.random.default_rng(0)
+        idx = sample_indices(rng, 1002, 200, block_size)
+        assert len(idx) == 200
+        assert idx.max() < 1000  # no index from the incomplete last block
+        blocks = idx.reshape(-1, block_size)
+        assert np.all(np.diff(blocks[:, 0]) >= 0)
+        assert np.all(blocks % block_size == np.arange(block_size))
+        assert np.all(np.diff(blocks, axis=1) == 1)
+
+    def test_sample_indices_without_replacement(self):
+        rng = np.random.default_rng(0)
+        idx = sample_indices(rng, 100, 1000, replace=False)
+        assert np.array_equal(idx, np.arange(100))
+
+    def test_random_batches(self, dataset):
+        loader = DataLoader(dataset, batch_size=100, shuffle="batch", seed=1)
+        x0 = dataset.x.copy()
+        x, y, w = loader[0]
+        assert x.shape == (100, 2) and y.shape == (100, 1) and w.shape == (100,)
+        np.testing.assert_array_equal(x[:, 0], 2 * y[:, 0])  # rows stay aligned
+        loader.on_epoch_end()
+        np.testing.assert_array_equal(dataset.x, x0)  # no reshuffle of the data
+        assert not np.array_equal(loader[0][0], x)
+        x_again = DataLoader(dataset, batch_size=100, shuffle="batch", seed=1)[0][0]
+        np.testing.assert_array_equal(x_again, x)
+
+    def test_invalid_shuffle(self, dataset):
+        with pytest.raises(ValueError):
+            DataLoader(dataset, batch_size=100, shuffle="epoch")
+
+    def test_subset(self, dataset):
+        sub = subset(dataset, np.array([3, 5]))
+        np.testing.assert_array_equal(sub.x, dataset.x[[3, 5]])
+        np.testing.assert_array_equal(sub.y, dataset.y[[3, 5]])
+        np.testing.assert_array_equal(sub.w, dataset.w[[3, 5]])
