@@ -2,8 +2,8 @@ import logging
 from pprint import pformat
 from typing import Optional
 
+import keras
 import numpy as np
-import tensorflow as tf
 
 from mlpp_lib.callbacks import TimeHistory, EnsembleMetrics
 from mlpp_lib.datasets import DataLoader, DataModule, sample_indices, subset
@@ -37,11 +37,11 @@ def get_log_params(param_run: dict) -> dict:
     return log_params
 
 
-def get_lr(optimizer: tf.keras.optimizers.Optimizer) -> float:
+def get_lr(optimizer: keras.optimizers.Optimizer) -> float:
     """Get the learning rate of the optimizer"""
 
     def lr(y_true, y_pred):
-        return optimizer.lr
+        return optimizer.learning_rate
 
     return lr
 
@@ -61,7 +61,7 @@ def train(
     # prepare model
     event_dims = list(set(datamodule.x.dims) - set(datamodule.batch_dims))
     out_bias_init = process_out_bias_init(
-        datamodule.train.x, cfg.get("out_bias_init", "zeros"), event_dims
+        datamodule.train.y, cfg.get("out_bias_init", "zeros"), event_dims
     )
     model_config[list(model_config)[0]].update({"out_bias_init": out_bias_init})
     input_shape = datamodule.train.x.shape[1:]
@@ -138,7 +138,7 @@ def train(
     # we don't need to export loss and metric functions for deployments
     model.compile(optimizer=optimizer, loss=None, metrics=None)
 
-    custom_objects = tf.keras.layers.serialize(model)
+    custom_objects = keras.layers.serialize(model)
 
     history = res.history
     # for some reasons, 'lr' is provided as float32
