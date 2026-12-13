@@ -226,3 +226,23 @@ def test_fully_connected_network_input_noise(tmp_path):
     )
     noise = loaded.get_layer("input_noise")
     assert (noise.stddev, noise.columns) == (0.5, [3, 4])
+
+
+def test_input_noise_off_with_mc_dropout():
+    """At inference, MC dropout stays on but the input noise stays off."""
+    model = models.fully_connected_network(
+        (5,),
+        1,
+        hidden_layers=[16, 16],
+        dropout=0.5,
+        mc_dropout=True,
+        input_noise=1000.0,
+    )
+    probe = Model(model.input, [model.get_layer("input_noise").output, model.output])
+    x = tf.random.normal((256, 5))
+    noisy_in, out_1 = probe(x)
+    _, out_2 = probe(x)
+    assert_array_equal(noisy_in, x)
+    assert not np.allclose(out_1, out_2)
+    noisy_in, _ = probe(x, training=True)
+    assert np.abs(noisy_in - x).mean() > 100.0

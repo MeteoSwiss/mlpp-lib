@@ -217,7 +217,9 @@ def fully_connected_network(
     input_noise: float
         (Optional) Standard deviation of Gaussian noise added to the (normalized) inputs
         during training only, e.g. to keep the network from recognizing individual
-        stations by their static features. Default is None (no noise).
+        stations by their static features. Default is None (no noise). Monte Carlo
+        dropout does not turn it on at inference, but calling the model with
+        `training=True` does.
     input_noise_columns: list[int]
         (Optional) Indices of the input features that get the noise. Default is all.
 
