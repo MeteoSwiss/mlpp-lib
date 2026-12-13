@@ -431,11 +431,12 @@ class MultivariateLoss(tf.keras.losses.Loss):
 
     """
 
+    # per sample and target variable: Keras applies the sample weights and the reduction
     def mse_metric(y_true, y_pred):
-        return tf.reduce_mean(tf.square(y_true - y_pred), axis=0)
+        return tf.square(y_true - y_pred)
 
     def mae_metric(y_true, y_pred):
-        return tf.reduce_mean(tf.abs(y_true - y_pred), axis=0)
+        return tf.abs(y_true - y_pred)
 
     avail_metrics = {
         "mse": mse_metric,
@@ -663,7 +664,8 @@ class CombinedLoss(tf.keras.losses.Loss):
     """Weighted sum of losses, per sample.
 
     The losses are summed before any reduction, so that Keras applies the sample
-    weights and the reduction once, as for a single loss.
+    weights and the reduction once, as for a single loss. The reduction is the one of
+    the CombinedLoss: its components must keep the default reduction.
     """
 
     def __init__(self, losses, **kwargs):
@@ -680,20 +682,39 @@ class CombinedLoss(tf.keras.losses.Loss):
             self.weights.append(loss_config.get("weight", 1.0))
             self.losses.append(get_loss(loss_config))
 
+        default = (
+            tf.keras.losses.Reduction.AUTO,
+            tf.keras.losses.Reduction.SUM_OVER_BATCH_SIZE,
+        )
+        for loss in self.losses:
+            if getattr(loss, "reduction", default[0]) not in default:
+                raise ValueError(
+                    f"CombinedLoss applies one reduction to the sum of its losses: "
+                    f"{type(loss).__name__} must not set reduction={loss.reduction!r}."
+                )
+
     def get_config(self) -> dict:
         config = super().get_config()
         config.update({"losses": self.loss_configs})
         return config
 
     def call(self, y_true, y_pred):
+        # one value per element of y_true without its last (target) axis, e.g. (batch,)
+        # or (batch, time), so that sample weights of that shape apply as in Keras
+        rank = max(len(y_true.shape) - 1, 1)
         total_loss = 0
         for loss, weight in zip(self.losses, self.weights):
             # Loss.__call__ would reduce; plain loss functions are per sample already
             per_sample = loss.call if isinstance(loss, tf.keras.losses.Loss) else loss
             values = per_sample(y_true, y_pred)
-            # losses return (batch,) or (batch, ...): average the trailing axes, as the
-            # Keras reduction would, so that the sum does not broadcast across samples
-            if values.shape.rank > 1:
-                values = tf.reduce_mean(values, axis=list(range(1, values.shape.rank)))
+            # losses return e.g. (batch,) or (batch, 1): average the extra trailing axes,
+            # as the Keras reduction would, so that the sum does not broadcast
+            if values.shape.rank > rank:
+                values = tf.reduce_mean(values, axis=list(range(rank, values.shape.rank)))
+            elif values.shape.rank < rank:
+                raise ValueError(
+                    f"{getattr(loss, 'name', loss)} returns shape {values.shape}, "
+                    f"CombinedLoss needs one value per element of {y_true.shape[:-1]}."
+                )
             total_loss += weight * values
         return total_loss

@@ -310,3 +310,48 @@ def test_combined_loss_fit_with_sample_weights():
     model.compile(optimizer="adam", loss=combined)
     history = model.fit(x, y, sample_weight=weights, epochs=2, batch_size=16, verbose=0)
     assert np.all(np.isfinite(history.history["loss"]))
+
+
+@pytest.mark.parametrize("metric", ["mse", "mae"])
+def test_multivariate_loss_sample_weights(metric):
+    """MultivariateLoss stays per sample, alone and in a CombinedLoss."""
+    y_true = tf.zeros((2, 2))
+    y_pred = tf.constant([[0.0, 0.0], [10.0, 0.0]])
+    sample_weight = tf.constant([1.0, 0.0])
+    single = losses.MultivariateLoss(metric)
+    combined = losses.CombinedLoss([{"MultivariateLoss": {"metric": metric}}])
+    assert float(single(y_true, y_pred, sample_weight=sample_weight)) == 0.0
+    assert float(combined(y_true, y_pred, sample_weight=sample_weight)) == 0.0
+    # unweighted, the mean over samples and variables is unchanged
+    expected = 25.0 if metric == "mse" else 2.5
+    assert float(single(y_true, y_pred)) == pytest.approx(expected)
+
+
+def test_combined_loss_rejects_component_reduction():
+    with pytest.raises(ValueError, match="reduction"):
+        losses.CombinedLoss([{"MeanSquaredError": {"reduction": "sum"}}])
+
+
+def test_combined_loss_temporal_sample_weights():
+    """Sample weights of shape (batch, time) apply as for a plain Keras loss."""
+    rng = np.random.default_rng(0)
+    y_true = tf.constant(rng.normal(size=(4, 3, 2)), dtype="float32")
+    y_pred = tf.constant(rng.normal(size=(4, 3, 2)), dtype="float32")
+    sample_weight = tf.constant(rng.uniform(size=(4, 3)), dtype="float32")
+    expected = tf.keras.losses.MeanSquaredError()(y_true, y_pred, sample_weight=sample_weight)
+    combined = losses.CombinedLoss([{"MeanSquaredError": {}}])
+    result = combined(y_true, y_pred, sample_weight=sample_weight)
+    np.testing.assert_allclose(result, expected, rtol=1e-6)
+
+
+def test_combined_loss_rejects_reduced_component():
+    """A loss that already reduced the time axis cannot be combined per element."""
+
+    def batch_only(y_true, y_pred):
+        return tf.reduce_mean(tf.square(y_true - y_pred), axis=[1, 2])
+
+    combined = losses.CombinedLoss([{"MeanSquaredError": {}}])
+    combined.losses.append(batch_only)
+    combined.weights.append(1.0)
+    with pytest.raises(ValueError, match="one value per element"):
+        combined(tf.zeros((4, 3, 2)), tf.ones((4, 3, 2)))
