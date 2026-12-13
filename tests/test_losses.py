@@ -248,3 +248,65 @@ def test_combined_loss():
     result = combined_loss(y_true, y_pred_dist)
     assert tf.is_tensor(result)
     assert result.dtype == "float32"
+
+
+def test_combined_loss_sample_weights():
+    """A single combined loss equals the loss itself, with and without sample weights."""
+    y_true = tf.constant([[1.0], [8.0], [0.5]])
+    y_pred_dist = tfd.Normal(loc=tf.constant([[2.0], [3.0], [0.0]]), scale=tf.ones((3, 1)))
+    spec = {"WeightedCRPSEnergy": {"threshold": 0.5, "n_samples": 5000}}
+    single = losses.WeightedCRPSEnergy(threshold=0.5, n_samples=5000)
+    combined = losses.CombinedLoss([{**spec, "weight": 2.0}])
+    for sample_weight in [None, tf.constant([1.0, 0.0, 0.0]), tf.constant([0.0, 1.0, 3.0])]:
+        tf.random.set_seed(42)
+        expected = single(y_true, y_pred_dist, sample_weight=sample_weight)
+        tf.random.set_seed(42)
+        result = combined(y_true, y_pred_dist, sample_weight=sample_weight)
+        np.testing.assert_allclose(result, 2.0 * expected, rtol=1e-5)
+
+
+def test_combined_loss_per_sample():
+    """Losses of different per-sample shapes add up per sample, without broadcasting."""
+    y_true = tf.zeros((4, 1))
+    y_pred_dist = tfd.Normal(loc=tf.ones((4, 1)), scale=tf.ones((4, 1)))
+    combined = losses.CombinedLoss(
+        [
+            {"BinaryClassifierLoss": {"threshold": 1}, "weight": 0.7},
+            {"WeightedCRPSEnergy": {"threshold": 0.1}, "weight": 0.1},
+        ]
+    )
+    # BinaryClassifierLoss returns (batch,), WeightedCRPSEnergy (batch, 1)
+    result = combined.call(y_true, y_pred_dist)
+    assert result.shape == (4,)
+
+
+def test_combined_loss_config():
+    loss_specs = [
+        {"WeightedCRPSEnergy": {"threshold": 0.1}, "weight": 0.5},
+        {"WeightedCRPSEnergy": {"threshold": 5.0}, "weight": 1.0},
+    ]
+    combined = losses.CombinedLoss(loss_specs, name="combined")
+    restored = losses.CombinedLoss.from_config(combined.get_config())
+    assert restored.weights == [0.5, 1.0]
+    assert [loss.threshold for loss in restored.losses] == [0.1, 5.0]
+
+
+def test_combined_loss_fit_with_sample_weights():
+    from mlpp_lib.models import fully_connected_network
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(64, 3)).astype("float32")
+    y = (x[:, :1] + rng.normal(size=(64, 1))).astype("float32")
+    weights = rng.uniform(size=64).astype("float32")
+    model = fully_connected_network(
+        (3,), 1, hidden_layers=[8], probabilistic_layer="IndependentNormal"
+    )
+    combined = losses.CombinedLoss(
+        [
+            {"WeightedCRPSEnergy": {"threshold": 0.0}, "weight": 1.0},
+            {"WeightedCRPSEnergy": {"threshold": 1.0}, "weight": 1.0},
+        ]
+    )
+    model.compile(optimizer="adam", loss=combined)
+    history = model.fit(x, y, sample_weight=weights, epochs=2, batch_size=16, verbose=0)
+    assert np.all(np.isfinite(history.history["loss"]))

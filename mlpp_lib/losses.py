@@ -660,11 +660,18 @@ class BinaryClassifierLoss(tf.keras.losses.Loss):
 
 
 class CombinedLoss(tf.keras.losses.Loss):
-    def __init__(self, losses):
+    """Weighted sum of losses, per sample.
+
+    The losses are summed before any reduction, so that Keras applies the sample
+    weights and the reduction once, as for a single loss.
+    """
+
+    def __init__(self, losses, **kwargs):
         # Local import to avoid circular dependency with mlpp_lib.utils
         from mlpp_lib.utils import get_loss
 
-        super(CombinedLoss, self).__init__()
+        super(CombinedLoss, self).__init__(**kwargs)
+        self.loss_configs = losses
         self.losses = []
         self.weights = []
 
@@ -673,8 +680,20 @@ class CombinedLoss(tf.keras.losses.Loss):
             self.weights.append(loss_config.get("weight", 1.0))
             self.losses.append(get_loss(loss_config))
 
+    def get_config(self) -> dict:
+        config = super().get_config()
+        config.update({"losses": self.loss_configs})
+        return config
+
     def call(self, y_true, y_pred):
         total_loss = 0
         for loss, weight in zip(self.losses, self.weights):
-            total_loss += weight * loss(y_true, y_pred)
+            # Loss.__call__ would reduce; plain loss functions are per sample already
+            per_sample = loss.call if isinstance(loss, tf.keras.losses.Loss) else loss
+            values = per_sample(y_true, y_pred)
+            # losses return (batch,) or (batch, ...): average the trailing axes, as the
+            # Keras reduction would, so that the sum does not broadcast across samples
+            if values.shape.rank > 1:
+                values = tf.reduce_mean(values, axis=list(range(1, values.shape.rank)))
+            total_loss += weight * values
         return total_loss
