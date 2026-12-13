@@ -32,6 +32,49 @@ class MonteCarloDropout(Dropout):
         return super().call(inputs, training=True)
 
 
+@tf.keras.saving.register_keras_serializable()
+class ColumnGaussianNoise(tf.keras.layers.Layer):
+    """Additive zero-mean Gaussian noise on some input columns, during training only.
+
+    Parameters
+    ----------
+    stddev: float
+        Standard deviation of the noise.
+    columns: list[int]
+        (Optional) Indices of the last-axis columns that get noise. Default is all.
+    """
+
+    def __init__(
+        self, stddev: float, columns: Optional[list[int]] = None, **kwargs
+    ) -> None:
+        super().__init__(**kwargs)
+        self.stddev = float(stddev)
+        self.columns = None if columns is None else [int(c) for c in columns]
+
+    def build(self, input_shape) -> None:
+        size = input_shape[-1]
+        if self.columns is None:
+            mask = np.ones(size, dtype="float32")
+        else:
+            mask = np.isin(np.arange(size), self.columns).astype("float32")
+        self.mask = tf.constant(mask)
+        super().build(input_shape)
+
+    def call(self, inputs, training=None):
+        def noised():
+            noise = tf.random.normal(
+                tf.shape(inputs), stddev=self.stddev, dtype=inputs.dtype
+            )
+            return inputs + noise * tf.cast(self.mask, inputs.dtype)
+
+        return tf.keras.backend.in_train_phase(noised, inputs, training=training)
+
+    def get_config(self) -> dict:
+        config = super().get_config()
+        config.update({"stddev": self.stddev, "columns": self.columns})
+        return config
+
+
 def get_probabilistic_layer(
     output_size, probabilistic_layer: Union[str, dict]
 ) -> Callable:
@@ -135,6 +178,8 @@ def fully_connected_network(
     out_bias_init: Optional[Union[str, np.ndarray[Any, float]]] = "zeros",
     probabilistic_layer: Optional[str] = None,
     skip_connection: bool = False,
+    input_noise: Optional[float] = None,
+    input_noise_columns: Optional[list[int]] = None,
 ) -> Model:
     """
     Build a Fully Connected Neural Network.
@@ -169,6 +214,12 @@ def fully_connected_network(
         used as output layer of the keras `Model`. Default is None.
     skip_connection: bool
         Include a skip connection to the MLP architecture. Default is False.
+    input_noise: float
+        (Optional) Standard deviation of Gaussian noise added to the (normalized) inputs
+        during training only, e.g. to keep the network from recognizing individual
+        stations by their static features. Default is None (no noise).
+    input_noise_columns: list[int]
+        (Optional) Indices of the input features that get the noise. Default is all.
 
     Return
     ------
@@ -196,8 +247,11 @@ def fully_connected_network(
         )
 
     inputs = tf.keras.Input(shape=input_shape)
+    x = inputs
+    if input_noise:
+        x = ColumnGaussianNoise(input_noise, input_noise_columns, name="input_noise")(x)
     x = _build_fcn_block(
-        inputs,
+        x,
         hidden_layers,
         batchnorm,
         activations,
