@@ -190,3 +190,59 @@ def test_deep_cross_network(scenario_kwargs):
     _test_model(model)
     _test_prediction(model, scenario_kwargs, dummy_input, output_size)
     _test_prediction_prob(model, scenario_kwargs, dummy_input, output_size)
+
+
+def test_column_gaussian_noise():
+    layer = models.ColumnGaussianNoise(1.0, columns=[1, 3])
+    x = tf.zeros((2000, 4))
+    noisy = layer(x, training=True).numpy()
+    assert np.all(noisy[:, [0, 2]] == 0.0)
+    np.testing.assert_allclose(noisy[:, [1, 3]].std(axis=0), 1.0, atol=0.1)
+    assert_array_equal(layer(x, training=False), x)
+    assert_array_equal(layer(x), x)
+
+
+def test_fully_connected_network_input_noise(tmp_path):
+    model = models.fully_connected_network(
+        (5,),
+        1,
+        hidden_layers=[8],
+        dropout=0.1,
+        mc_dropout=True,
+        probabilistic_layer="IndependentGamma",
+        input_noise=0.5,
+        input_noise_columns=[3, 4],
+    )
+    _test_model(model)
+    assert model.get_layer("input_noise").columns == [3, 4]
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(64, 5)).astype("float32")
+    y = rng.gamma(2.0, size=(64, 1)).astype("float32")
+    model.compile(optimizer="adam", loss=lambda y_true, dist: -dist.log_prob(y_true))
+    model.fit(x, y, epochs=1, verbose=0)
+    model.save(tmp_path / "model.keras")
+    loaded = tf.keras.models.load_model(
+        tmp_path / "model.keras", compile=False, safe_mode=False
+    )
+    noise = loaded.get_layer("input_noise")
+    assert (noise.stddev, noise.columns) == (0.5, [3, 4])
+
+
+def test_input_noise_off_with_mc_dropout():
+    """At inference, MC dropout stays on but the input noise stays off."""
+    model = models.fully_connected_network(
+        (5,),
+        1,
+        hidden_layers=[16, 16],
+        dropout=0.5,
+        mc_dropout=True,
+        input_noise=1000.0,
+    )
+    probe = Model(model.input, [model.get_layer("input_noise").output, model.output])
+    x = tf.random.normal((256, 5))
+    noisy_in, out_1 = probe(x)
+    _, out_2 = probe(x)
+    assert_array_equal(noisy_in, x)
+    assert not np.allclose(out_1, out_2)
+    noisy_in, _ = probe(x, training=True)
+    assert np.abs(noisy_in - x).mean() > 100.0
