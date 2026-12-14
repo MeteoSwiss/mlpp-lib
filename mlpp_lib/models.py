@@ -8,6 +8,7 @@ from keras import Model, initializers
 from keras.layers import Dense
 
 from mlpp_lib.layers import (
+    ColumnGaussianNoise,
     CrossNetLayer,
     MonteCarloDropout,  # noqa: F401 (kept importable from here)
     MultibranchLayer,
@@ -204,6 +205,8 @@ def fully_connected_network(
     skip_connection: bool = False,
     prob_layer_kwargs: Optional[dict] = None,
     num_samples: int = 21,
+    input_noise: Optional[float] = None,
+    input_noise_columns: Optional[list[int]] = None,
 ) -> Model:
     """
     Get an unbuilt Fully Connected Neural Network.
@@ -241,6 +244,15 @@ def fully_connected_network(
         (Optional) Options of the distribution, e.g. `{"low": 0.0}` for a `TruncatedNormal`.
     num_samples: int
         Default number of samples drawn when the model outputs samples.
+    input_noise: float
+        (Optional) Standard deviation of Gaussian noise added to the (normalized) inputs
+        during training only, e.g. to keep the network from recognizing individual
+        stations by their static features. Default is None (no noise). Monte Carlo
+        dropout does not turn it on at inference, but calling the model with
+        `training=True` does. The noise layer is the first layer of the encoder,
+        named "input_noise".
+    input_noise_columns: list[int]
+        (Optional) Indices of the input features that get the noise. Default is all.
 
     Return
     ------
@@ -256,6 +268,11 @@ def fully_connected_network(
         mc_dropout=mc_dropout,
         skip_connection=skip_connection,
     )
+    if input_noise:
+        noise = ColumnGaussianNoise(
+            input_noise, input_noise_columns, name="input_noise"
+        )
+        ffnn = keras.models.Sequential([noise, ffnn], name="encoder")
 
     output_layer = _build_output_layer(
         output_size,

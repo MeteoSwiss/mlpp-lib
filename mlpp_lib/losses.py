@@ -719,6 +719,9 @@ class MultivariateLoss(DistributionLoss):
 class CombinedLoss(DistributionLoss):
     """Weighted sum of losses.
 
+    Each loss applies the sample weights and the default reduction itself, so the
+    components must not set another reduction.
+
     Parameters
     ----------
     losses: list[dict]
@@ -742,6 +745,14 @@ class CombinedLoss(DistributionLoss):
             else:
                 self.weights.append(1.0)
             self.losses.append(get_loss(loss_config))
+
+        for loss in self.losses:
+            reduction = getattr(loss, "reduction", "sum_over_batch_size")
+            if reduction != "sum_over_batch_size":
+                raise ValueError(
+                    f"CombinedLoss sums reduced losses: {type(loss).__name__} "
+                    f"must not set reduction={reduction!r}."
+                )
 
     def __call__(self, y_true, y_pred, sample_weight=None):
         return sum(

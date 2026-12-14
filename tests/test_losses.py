@@ -273,6 +273,77 @@ def test_combined_loss():
     np.testing.assert_allclose(combined(y_true, y_pred).item(), expected.item())
 
 
+def test_combined_loss_sample_weights():
+    """A single combined loss equals the loss itself, with and without sample weights."""
+    _, y_pred = _predict("Normal")
+    y_true = _targets("Normal")
+    single = losses.WeightedCRPSEnergy(threshold=0.5, num_samples=500)
+    combined = losses.CombinedLoss(
+        [{"WeightedCRPSEnergy": {"threshold": 0.5, "num_samples": 500}, "weight": 2.0}]
+    )
+    first_half = torch.zeros(BATCH)
+    first_half[: BATCH // 2] = 1.0
+    for sample_weight in [None, first_half, torch.rand(BATCH)]:
+        with torch.no_grad():
+            keras.utils.set_random_seed(42)
+            expected = single(y_true, y_pred, sample_weight=sample_weight)
+            keras.utils.set_random_seed(42)
+            result = combined(y_true, y_pred, sample_weight=sample_weight)
+        np.testing.assert_allclose(result.item(), 2.0 * expected.item(), rtol=1e-5)
+
+
+@pytest.mark.parametrize("metric", ["mse", "mae"])
+def test_multivariate_loss_sample_weights(metric):
+    """MultivariateLoss stays per sample, alone and in a CombinedLoss."""
+    y_true = torch.zeros(2, 2)
+    y_pred = torch.tensor([[0.0, 0.0], [10.0, 0.0]])
+    sample_weight = torch.tensor([1.0, 0.0])
+    single = losses.MultivariateLoss(metric)
+    combined = losses.CombinedLoss([{"MultivariateLoss": {"metric": metric}}])
+    assert float(single(y_true, y_pred, sample_weight=sample_weight)) == 0.0
+    assert float(combined(y_true, y_pred, sample_weight=sample_weight)) == 0.0
+    # unweighted, the mean over samples and variables is unchanged
+    expected = 25.0 if metric == "mse" else 2.5
+    assert float(single(y_true, y_pred)) == pytest.approx(expected)
+
+
+def test_combined_loss_config():
+    combined = losses.CombinedLoss(
+        [
+            {"WeightedCRPSEnergy": {"threshold": 0.1}, "weight": 0.5},
+            {"WeightedCRPSEnergy": {"threshold": 5.0}, "weight": 1.0},
+        ],
+        name="combined",
+    )
+    restored = losses.CombinedLoss.from_config(combined.get_config())
+    assert restored.weights == [0.5, 1.0]
+    assert [loss.threshold for loss in restored.losses] == [0.1, 5.0]
+
+
+def test_combined_loss_rejects_component_reduction():
+    with pytest.raises(ValueError, match="reduction"):
+        losses.CombinedLoss([{"CRPSNormal": {"reduction": "sum"}}])
+
+
+def test_combined_loss_fit_with_sample_weights():
+    from mlpp_lib.models import fully_connected_network
+
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(64, 3)).astype("float32")
+    y = (x[:, :1] + rng.normal(size=(64, 1))).astype("float32")
+    weights = rng.uniform(size=64).astype("float32")
+    model = fully_connected_network(1, hidden_layers=[8], probabilistic_layer="Normal")
+    combined = losses.CombinedLoss(
+        [
+            {"WeightedCRPSEnergy": {"threshold": 0.0}, "weight": 1.0},
+            {"CRPSNormal": {}, "weight": 1.0},
+        ]
+    )
+    model.compile(optimizer="adam", loss=combined)
+    history = model.fit(x, y, sample_weight=weights, epochs=2, batch_size=16, verbose=0)
+    assert np.all(np.isfinite(history.history["loss"]))
+
+
 def test_weighted_crps_energy_legacy_arguments():
     with pytest.warns(DeprecationWarning):
         loss = losses.WeightedCRPSEnergy(

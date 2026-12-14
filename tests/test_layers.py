@@ -18,6 +18,7 @@ layers_args = {
         "hidden_layers": [16, 8],
     },
     "MonteCarloDropout": {"rate": 0.5},
+    "ColumnGaussianNoise": {"stddev": 0.5, "columns": [1, 3]},
     "MultibranchLayer": {
         "branches": [
             layers.MultilayerPerceptron(hidden_layers=[16, 8]),

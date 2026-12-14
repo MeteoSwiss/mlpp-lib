@@ -8,6 +8,7 @@ import torch
 from numpy.testing import assert_array_equal
 
 from mlpp_lib import models
+from mlpp_lib.losses import NegativeLogLikelihood
 from mlpp_lib.probabilistic_layers import DISTRIBUTIONS, WrappingTorchDist
 from mlpp_lib.utils import get_model
 
@@ -180,3 +181,63 @@ def test_get_model_builds_the_model():
     assert model.built
     # (4 + 1) * 5 + (2 * 2) * (4 + 1)
     assert model.count_params() == 4 * N_INPUTS + 4 + 4 * 4 + 4
+
+
+def test_column_gaussian_noise():
+    layer = models.ColumnGaussianNoise(1.0, columns=[1, 3])
+    x = torch.zeros(2000, 4)
+    noisy = keras.ops.convert_to_numpy(layer(x, training=True))
+    assert np.all(noisy[:, [0, 2]] == 0.0)
+    np.testing.assert_allclose(noisy[:, [1, 3]].std(axis=0), 1.0, atol=0.1)
+    assert_array_equal(keras.ops.convert_to_numpy(layer(x, training=False)), 0.0)
+    assert_array_equal(keras.ops.convert_to_numpy(layer(x)), 0.0)
+
+
+def _input_noise_model(**kwargs):
+    return get_model(
+        (N_INPUTS,),
+        (1,),
+        {
+            "fully_connected_network": {
+                "hidden_layers": [16, 16],
+                "dropout": 0.5,
+                "mc_dropout": True,
+                "probabilistic_layer": "Gamma",
+                **kwargs,
+            }
+        },
+    )
+
+
+def test_fully_connected_network_input_noise(tmp_path):
+    model = _input_noise_model(input_noise=0.5, input_noise_columns=[3, 4])
+    assert model.encoder.get_layer("input_noise").columns == [3, 4]
+    rng = np.random.default_rng(0)
+    x = rng.normal(size=(64, N_INPUTS)).astype("float32")
+    y = rng.gamma(2.0, size=(64, 1)).astype("float32")
+    model.compile(optimizer="adam", loss=NegativeLogLikelihood())
+    model.fit(x, y, epochs=1, verbose=0)
+    model.save(tmp_path / "model.keras")
+    loaded = keras.saving.load_model(tmp_path / "model.keras", compile=False)
+    noise = loaded.encoder.get_layer("input_noise")
+    assert (noise.stddev, noise.columns) == (0.5, [3, 4])
+    for w1, w2 in zip(model.weights, loaded.weights):
+        assert_array_equal(
+            keras.ops.convert_to_numpy(w1), keras.ops.convert_to_numpy(w2)
+        )
+
+
+def test_input_noise_off_with_mc_dropout():
+    """At inference, MC dropout stays on but the input noise stays off."""
+    model = _input_noise_model(input_noise=1000.0)
+    noise = model.encoder.get_layer("input_noise")
+    x = torch.randn(256, N_INPUTS)
+    assert_array_equal(keras.ops.convert_to_numpy(noise(x)), x.numpy())
+    with torch.no_grad():
+        mean_1 = model(x).mean
+        mean_2 = model(x).mean
+        assert not torch.allclose(mean_1, mean_2)
+        # with training=True, the noise dominates the output
+        assert (model(x, training=True).mean - mean_1).abs().mean() > 10 * (
+            mean_2 - mean_1
+        ).abs().mean()

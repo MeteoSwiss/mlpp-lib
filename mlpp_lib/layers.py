@@ -3,6 +3,7 @@ from typing import Literal, Optional, Union
 
 import keras
 import keras.ops as ops
+import numpy as np
 from keras.layers import (
     Activation,
     Add,
@@ -21,6 +22,58 @@ class MonteCarloDropout(Dropout):
 
     def call(self, inputs, training=None):
         return super().call(inputs, training=True)
+
+
+@keras.saving.register_keras_serializable(package="mlpp_lib")
+class ColumnGaussianNoise(Layer):
+    """Additive zero-mean Gaussian noise on some input columns, during training only.
+
+    Parameters
+    ----------
+    stddev: float
+        Standard deviation of the noise.
+    columns: list[int]
+        (Optional) Indices of the last-axis columns that get noise. Default is all.
+    seed: int
+        (Optional) Seed of the random generator.
+    """
+
+    def __init__(
+        self,
+        stddev: float,
+        columns: Optional[list[int]] = None,
+        seed: Optional[int] = None,
+        **kwargs,
+    ):
+        super().__init__(**kwargs)
+        self.stddev = float(stddev)
+        self.columns = None if columns is None else [int(c) for c in columns]
+        self.seed = seed
+        self.seed_generator = keras.random.SeedGenerator(seed)
+
+    def call(self, inputs, training=None):
+        if not training:
+            return inputs
+        noise = keras.random.normal(
+            ops.shape(inputs),
+            stddev=self.stddev,
+            dtype=inputs.dtype,
+            seed=self.seed_generator,
+        )
+        if self.columns is not None:
+            mask = np.isin(np.arange(inputs.shape[-1]), self.columns)
+            noise = noise * ops.convert_to_tensor(mask, dtype=inputs.dtype)
+        return inputs + noise
+
+    def compute_output_shape(self, input_shape):
+        return input_shape
+
+    def get_config(self):
+        config = super().get_config()
+        config.update(
+            {"stddev": self.stddev, "columns": self.columns, "seed": self.seed}
+        )
+        return config
 
 
 @keras.saving.register_keras_serializable(package="mlpp_lib")
