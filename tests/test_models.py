@@ -7,9 +7,14 @@ import pytest
 import torch
 from numpy.testing import assert_array_equal
 
-from mlpp_lib import models
+from mlpp_lib import losses, models
+from mlpp_lib.layers import MultilayerPerceptron
 from mlpp_lib.losses import NegativeLogLikelihood
-from mlpp_lib.probabilistic_layers import DISTRIBUTIONS, WrappingTorchDist
+from mlpp_lib.probabilistic_layers import (
+    DISTRIBUTIONS,
+    DistributionLayer,
+    WrappingTorchDist,
+)
 from mlpp_lib.utils import get_model
 
 N_INPUTS, BATCH = 5, 32
@@ -66,6 +71,8 @@ def _check_model(model_fn, scenario):
         assert pred1.mean.shape == (BATCH, output_size)
         assert model(inputs, output_type="expected").shape == (BATCH, output_size)
         samples = model(inputs, output_type="samples", num_samples=3)
+        assert samples.shape == (BATCH, 3, output_size)
+        samples = model(inputs, output_type="samples", num_samples=3, pattern="sbd")
         assert samples.shape == (3, BATCH, output_size)
 
     # MC dropout makes predictions stochastic, standard dropout does not at inference
@@ -106,6 +113,20 @@ def test_all_distributions(model_fn, distribution):
     model = model_fn(3, hidden_layers=[8], probabilistic_layer=distribution)
     output = model(torch.randn(BATCH, N_INPUTS))
     assert output.mean.shape == (BATCH, 3)
+
+
+def test_fit_with_samples_output():
+    """Samples are batch-first, as expected by keras and the sample-based losses."""
+    model = models.ProbabilisticModel(
+        encoder=MultilayerPerceptron(hidden_layers=[4]),
+        output_distribution=DistributionLayer("Normal", event_size=2),
+        default_output_type="samples",
+    )
+    model.compile(optimizer="adam", loss=losses.CRPSEnsemble())
+    x, y = np.random.randn(BATCH, N_INPUTS), np.random.randn(BATCH, 2)
+    history = model.fit(x, y, batch_size=BATCH // 2, epochs=1, verbose=0)
+    assert np.isfinite(history.history["loss"]).all()
+    assert model.predict(x, verbose=0).shape == (BATCH, 21, 2)
 
 
 def test_out_bias_init():

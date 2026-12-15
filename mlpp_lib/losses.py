@@ -226,6 +226,23 @@ def crps_censored_normal(obs, loc, scale, low, high, backend=None):
     return scale * crps
 
 
+def crps_logistic(obs, mu, sigma, backend=None):
+    """Closed-form CRPS of a logistic distribution. Unlike `scoringrules.crps_logistic`,
+    it stays finite far in the lower tail, where the logistic cdf underflows."""
+    omega = (obs - mu) / sigma
+    return sigma * (omega + 2 * torch.nn.functional.softplus(-omega) - 1)
+
+
+def crps_lognormal(obs, mulog, sigmalog, backend=None):
+    """Closed-form CRPS of a lognormal distribution, with finite gradients also for
+    observations at (or below) zero, where `scoringrules.crps_lognormal` takes log(0).
+    Below the support, the CRPS grows linearly: CRPS(F, y) = CRPS(F, 0) - y."""
+    obs_pos = obs.clamp_min(torch.finfo(obs.dtype).tiny)
+    return sr.crps_lognormal(obs_pos, mulog, sigmalog, backend=backend) + (
+        obs_pos - obs
+    )
+
+
 def _mixture_normal_params(dist):
     components = dist.component_distribution
     if not isinstance(components, torch.distributions.Normal):
@@ -411,14 +428,14 @@ class CRPSNormal(_ClosedFormCRPS):
 class CRPSLogistic(_ClosedFormCRPS):
     """Closed-form CRPS of a `Logistic` distribution."""
 
-    score_fn = staticmethod(sr.crps_logistic)
+    score_fn = staticmethod(crps_logistic)
 
 
 @register_keras_serializable(package="mlpp_lib.losses")
 class CRPSLogNormal(_ClosedFormCRPS):
     """Closed-form CRPS of a `LogNormal` distribution."""
 
-    score_fn = staticmethod(sr.crps_lognormal)
+    score_fn = staticmethod(crps_lognormal)
 
 
 @register_keras_serializable(package="mlpp_lib.losses")
@@ -672,16 +689,23 @@ class MultivariateLoss(DistributionLoss):
 
     def _scaling_stats(self, y_true):
         mask = self._mask
-        count = mask.sum(0).clamp_min(1)
+        count = mask.sum(0)
+        eps = torch.finfo(y_true.dtype).eps
         if self.scaling == "standard":
-            mean = torch.where(mask, y_true, 0).sum(0) / count
-            var = torch.where(mask, (y_true - mean) ** 2, 0).sum(0) / count
-            return mean, var.sqrt().clamp_min(torch.finfo(y_true.dtype).eps)
-        # minmax
-        inf = torch.tensor(float("inf"), dtype=y_true.dtype, device=y_true.device)
-        y_min = torch.where(mask, y_true, inf).amin(0)
-        y_max = torch.where(mask, y_true, -inf).amax(0)
-        return y_min, (y_max - y_min).clamp_min(torch.finfo(y_true.dtype).eps)
+            mean = torch.where(mask, y_true, 0).sum(0) / count.clamp_min(1)
+            var = torch.where(mask, (y_true - mean) ** 2, 0).sum(0) / count.clamp_min(1)
+            shift, scale = mean, var.sqrt().clamp_min(eps)
+        else:  # minmax
+            inf = torch.tensor(float("inf"), dtype=y_true.dtype, device=y_true.device)
+            shift = torch.where(mask, y_true, inf).amin(0)
+            y_max = torch.where(mask, y_true, -inf).amax(0)
+            scale = (y_max - shift).clamp_min(eps)
+        # variables without any valid target in the batch are left unscaled, since
+        # infinite statistics would give NaN gradients even though they are masked
+        empty = count == 0
+        shift = torch.where(empty, torch.zeros_like(shift), shift)
+        scale = torch.where(empty, torch.ones_like(scale), scale)
+        return shift, scale
 
     def call(self, y_true, y_pred):
         if self.weights is not None and len(self.weights) != y_true.shape[-1]:
@@ -715,6 +739,18 @@ class MultivariateLoss(DistributionLoss):
         return loss
 
 
+class _FunctionLoss(DistributionLoss):
+    """Function-based keras loss (e.g. `keras.losses.mean_squared_error`), with sample
+    weights and the masking of non-finite targets."""
+
+    def __init__(self, fn: tp.Callable, **kwargs):
+        super().__init__(name=fn.__name__, **kwargs)
+        self.fn = fn
+
+    def call(self, y_true, y_pred):
+        return self.fn(y_true, y_pred)
+
+
 @register_keras_serializable(package="mlpp_lib.losses")
 class CombinedLoss(DistributionLoss):
     """Weighted sum of losses.
@@ -744,7 +780,11 @@ class CombinedLoss(DistributionLoss):
                 self.weights.append(float(loss_config.pop("weight", 1.0)))
             else:
                 self.weights.append(1.0)
-            self.losses.append(get_loss(loss_config))
+            loss = get_loss(loss_config)
+            if not isinstance(loss, keras.losses.Loss):
+                # function-based keras losses (e.g. "mse") take no sample weights
+                loss = _FunctionLoss(loss)
+            self.losses.append(loss)
 
         for loss in self.losses:
             reduction = getattr(loss, "reduction", "sum_over_batch_size")

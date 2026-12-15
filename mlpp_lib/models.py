@@ -41,6 +41,9 @@ class ProbabilisticModel(keras.Model):
         a parametric distribution, samples obtained from it, or the expected value.
         This is important when fitting the model, as the type of output defines what
         loss functions are suitable. Defaults to "distribution".
+        Samples have shape [batch, samples, outputs] by default, as expected by
+        keras and by the sample-based losses (e.g. `CRPSEnsemble`); pass
+        `pattern="sbd"` to `call()` for [samples, batch, outputs].
     """
 
     def __init__(
@@ -62,6 +65,7 @@ class ProbabilisticModel(keras.Model):
         inputs,
         output_type: Optional[OutputType] = None,
         num_samples: Optional[int] = None,
+        pattern: Literal["bsd", "sbd"] = "bsd",
         training=None,
     ):
         if output_type is None:
@@ -69,7 +73,11 @@ class ProbabilisticModel(keras.Model):
 
         enc = self.encoder(inputs, training=training)
         return self.output_distribution(
-            enc, output_type=output_type, num_samples=num_samples, training=training
+            enc,
+            output_type=output_type,
+            num_samples=num_samples,
+            pattern=pattern,
+            training=training,
         )
 
     def compute_output_shape(self, input_shape):

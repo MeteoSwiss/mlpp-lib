@@ -211,6 +211,70 @@ def test_nan_targets_are_ignored(loss):
         )
 
 
+@pytest.mark.parametrize("loss_name", CLOSED_FORM)
+def test_closed_form_gradients_at_zero(loss_name):
+    """Targets on the lower bound of the support (e.g. zero wind or precipitation)
+    give finite gradients."""
+    dist_name, kwargs = CLOSED_FORM[loss_name]
+    layer, y_pred = _predict(dist_name, **kwargs)
+    y_true = _targets(dist_name)
+    y_true[: BATCH // 2] = 0.0
+    loss = getattr(losses, loss_name)()(y_true, y_pred)
+    assert torch.isfinite(loss)
+    loss.backward()
+    for weight in layer.trainable_weights:
+        assert torch.isfinite(weight.value.grad).all()
+
+
+def test_crps_lognormal_at_and_below_zero():
+    _, y_pred = _predict("LogNormal")
+    y_true = torch.full((BATCH, 1), 0.0)
+    closed_form = losses.CRPSLogNormal(reduction="none")(y_true, y_pred)
+    with torch.no_grad():
+        monte_carlo = losses.CRPSEnsemble(num_samples=20_000, reduction="none")(
+            y_true, y_pred
+        )
+    np.testing.assert_allclose(
+        closed_form.detach().numpy(), monte_carlo.numpy(), rtol=3e-2
+    )
+    below = losses.CRPSLogNormal(reduction="none")(y_true - 1.0, y_pred)
+    np.testing.assert_allclose(
+        below.detach().numpy(), closed_form.detach().numpy() + 1.0, rtol=1e-6
+    )
+
+
+@pytest.mark.parametrize("scaling", ["minmax", "standard", None])
+@pytest.mark.parametrize("metric", ["mse", "mae", "crps_energy"])
+def test_multivariate_loss_missing_variable(metric, scaling):
+    """A target variable missing in the whole batch is ignored, with finite
+    gradients."""
+    layer, y_pred = _predict("Normal", event_size=2)
+    y_true = _targets("Normal", event_size=2)
+    y_true[:, 1] = torch.nan
+    loss = losses.MultivariateLoss(metric, scaling=scaling)
+    value = loss(y_true, y_pred)
+    assert torch.isfinite(value)
+    value.backward()
+    for weight in layer.trainable_weights:
+        assert torch.isfinite(weight.value.grad).all()
+    if metric != "crps_energy":
+        expected = loss(y_true[:, :1], y_pred.mean[:, :1])
+        np.testing.assert_allclose(value.item(), expected.item(), rtol=1e-6)
+
+
+def test_combined_loss_with_keras_losses():
+    y_true = _targets("Normal", event_size=2)
+    y_pred = torch.zeros(BATCH, 2)
+    combined = losses.CombinedLoss([{"mse": None, "weight": 2.0}, "mae"])
+    expected = (
+        2.0 * keras.losses.mean_squared_error(y_true, y_pred).mean()
+        + keras.losses.mean_absolute_error(y_true, y_pred).mean()
+    )
+    np.testing.assert_allclose(combined(y_true, y_pred).item(), expected.item())
+    sample_weight = torch.rand(BATCH)
+    assert torch.isfinite(combined(y_true, y_pred, sample_weight=sample_weight))
+
+
 def test_negative_log_likelihood():
     _, y_pred = _predict("Gamma", event_size=2)
     y_true = _targets("Gamma", event_size=2)

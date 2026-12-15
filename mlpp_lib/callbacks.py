@@ -34,7 +34,7 @@ class EnsembleMetrics(callbacks.Callback):
                 samples = self.model(x).sample((self.n_samples,))
                 y_pred.append(samples[:, :, 0].cpu().numpy())
         y_pred = np.concatenate(y_pred, axis=1).T
-        y_val = np.squeeze(self.y_val)
+        y_val = np.asarray(self.y_val).reshape(len(self.y_val), -1)[:, 0]
         assert y_val.shape[0] == y_pred.shape[0]
         assert y_pred.shape[1] == self.n_samples
 

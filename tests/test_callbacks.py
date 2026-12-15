@@ -60,6 +60,19 @@ class TestCallbacks(object):
         for key, value in logs[17].items():
             np.testing.assert_allclose(value, logs[1_000_000][key], rtol=3e-2)
 
+    @pytest.mark.parametrize("n_val", [1, 50])
+    def test_EnsembleMetrics_multi_output(self, get_prob_model, n_val):
+        """Scores are computed on the first variable, also for a single sample."""
+        model = get_prob_model(5, 2)
+        custom_callback = callbacks.EnsembleMetrics(thresholds=[0])
+        custom_callback.set_model(model)
+        custom_callback.add_validation_data(
+            (np.random.randn(n_val, 5), np.random.randn(n_val, 2))
+        )
+        logs = {}
+        custom_callback.on_epoch_end(0, logs)
+        assert np.isfinite(logs["val_crps"])
+
     def test_TimeHistory(self):
         custom_callback = callbacks.TimeHistory()
         res = self._train_with_callback(custom_callback)

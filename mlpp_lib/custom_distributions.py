@@ -74,7 +74,11 @@ def _log1mexp(x: torch.Tensor) -> torch.Tensor:
 
 
 def _std_log_mass(alpha: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
-    """log P(alpha < Z < beta) for a standard normal Z, stable also far in the tails."""
+    """log P(alpha < Z < beta) for a standard normal Z, stable also far in the tails.
+    Empty intervals (beta <= alpha, e.g. an observation on the lower bound) give -inf
+    with a zero gradient."""
+    empty = beta <= alpha
+    beta = torch.where(empty, alpha + 1.0, beta)
     upper_tail = alpha > 0
     log_hi = torch.where(
         upper_tail, torch.special.log_ndtr(-alpha), torch.special.log_ndtr(beta)
@@ -82,7 +86,35 @@ def _std_log_mass(alpha: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
     log_lo = torch.where(
         upper_tail, torch.special.log_ndtr(-beta), torch.special.log_ndtr(alpha)
     )
-    return log_hi + _log1mexp(log_lo - log_hi)
+    log_mass = log_hi + _log1mexp(log_lo - log_hi)
+    return torch.where(empty, torch.full_like(log_mass, -torch.inf), log_mass)
+
+
+def _ndtri_exp(log_q: torch.Tensor) -> torch.Tensor:
+    """Standard normal quantile of exp(log_q), i.e. the inverse of log_ndtr, accurate
+    also in the lower tail where exp(log_q) underflows."""
+    finfo = torch.finfo(log_q.dtype)
+    z_direct = torch.special.ndtri(torch.exp(log_q).clamp(finfo.tiny, 1.0 - finfo.eps))
+    # in the lower tail, solve log_ndtr(z) = log_q with Newton's method, starting
+    # from the asymptotic expansion log_ndtr(z) ~ -z^2/2 - log(-z) - log(sqrt(2 pi))
+    lower = log_q < -math.log(2.0)
+    log_q_tail = torch.where(lower, log_q, torch.full_like(log_q, -1.0)).clamp_min(
+        -1e10
+    )
+
+    def newton_step(z):
+        log_cdf = torch.special.log_ndtr(z)
+        return (log_cdf - log_q_tail) * torch.exp(log_cdf - _std_logpdf(z))
+
+    with torch.no_grad():
+        t = -2.0 * log_q_tail
+        z_asymptotic = -torch.sqrt(t - torch.log(t) - math.log(2 * math.pi))
+        z = torch.where(z_direct > -5.0, z_direct, z_asymptotic)
+        for _ in range(4):
+            z = z - newton_step(z)
+    # a last step outside of no_grad gives the implicit gradient dz/dlog_q
+    z = z - newton_step(z)
+    return torch.where(lower, z, z_direct)
 
 
 def _std_mass(alpha: torch.Tensor, beta: torch.Tensor) -> torch.Tensor:
@@ -202,17 +234,19 @@ class TruncatedNormalDistribution(Distribution):
 
     def icdf(self, p):
         alpha, beta = self._alpha, self._beta
-        log_p_mass = torch.log(p.clamp_min(torch.finfo(p.dtype).tiny)) + self._log_mass
+        log_p = torch.log(p.clamp_min(torch.finfo(p.dtype).tiny))
+        log_mass = self._log_mass
+        log_p_mass = log_p + log_mass
         # solve in log-space, in the tail where the standard normal cdf is most accurate
         log_sf_alpha = torch.special.log_ndtr(-alpha)
+        # (log_mass - log_sf_alpha) first, so that log_p is not lost to round-off
+        log_ratio = log_p + (log_mass - log_sf_alpha)
         log_q_upper = log_sf_alpha + _log1mexp(
-            torch.minimum(log_p_mass - log_sf_alpha, torch.zeros_like(log_p_mass))
+            torch.minimum(log_ratio, torch.zeros_like(log_ratio))
         )
         log_q_lower = torch.logaddexp(torch.special.log_ndtr(alpha), log_p_mass)
         upper_tail = alpha > 0
-        q = torch.exp(torch.where(upper_tail, log_q_upper, log_q_lower))
-        q = q.clamp(torch.finfo(q.dtype).tiny, 1.0 - torch.finfo(q.dtype).eps)
-        z = torch.special.ndtri(q)
+        z = _ndtri_exp(torch.where(upper_tail, log_q_upper, log_q_lower))
         z = torch.where(upper_tail, -z, z)
         z = torch.minimum(torch.maximum(z, alpha), beta)
         x = self.loc + self.scale * z

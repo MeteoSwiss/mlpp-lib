@@ -94,7 +94,8 @@ predicts in batches (`batch_size`, default 100000) to limit memory.
 - Probabilistic models are `ProbabilisticModel`s. Calling them returns a wrapped
   `torch.distributions.Distribution`, with `.mean`, `.sample(n)` (shape `[n, batch, outputs]`),
   `.log_prob(y)`, etc. Use `model(x, output_type="samples")` or `output_type="expected"` to get
-  samples or the mean directly.
+  samples (shape `[batch, samples, outputs]`, or `[samples, batch, outputs]` with
+  `pattern="sbd"`) or the mean directly.
 - `fully_connected_multibranch_network`: `n_branches` is optional and still defaults to one
   branch per distribution parameter. `aggregation` ("concat" or "sum") is new.
 - `deep_cross_network`: the new optional arguments `n_cross_layers` (default

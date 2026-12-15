@@ -112,6 +112,32 @@ def test_truncated_normal_float32(bounds):
     assert ((samples >= low) & (samples <= high)).all()
 
 
+@pytest.mark.parametrize(
+    "loc, low, high", [(-8.0, 0.0, INF), (8.0, -INF, 0.0), (-30.0, 0.0, INF)]
+)
+def test_truncated_normal_far_tail_samples_float32(loc, low, high):
+    """Samples of a truncated normal far in the tail follow the distribution, also in
+    float32 where the probability of the support underflows."""
+    torch.manual_seed(0)
+    loc = torch.tensor(loc, requires_grad=True)
+    scale = torch.tensor(0.5, requires_grad=True)
+    tn = TruncatedNormalDistribution(loc, scale, low, high)
+    ref = _scipy_truncnorm(loc.double(), scale.double(), low, high)
+    p = torch.tensor([1e-6, 0.1, 0.5, 0.9, 1 - 1e-6])
+    # atol: float32 round-off of loc + scale * z
+    np.testing.assert_allclose(tn.icdf(p).detach(), ref.ppf(p), rtol=1e-4, atol=1e-5)
+    samples = tn.rsample((10_000,))
+    np.testing.assert_allclose(samples.mean().item(), ref.mean(), rtol=3e-2)
+    samples.mean().backward()
+    assert _all_finite(loc.grad, scale.grad)
+
+
+def test_truncated_normal_cdf_gradient_at_bound():
+    loc, scale = _params(torch.float32)
+    TruncatedNormalDistribution(loc, scale, 0.0).cdf(torch.zeros(2)).sum().backward()
+    assert _all_finite(loc.grad, scale.grad)
+
+
 @pytest.mark.parametrize("bounds", BOUNDS[:6], ids=BOUNDS_IDS[:6])
 def test_censored_normal(bounds):
     torch.manual_seed(0)

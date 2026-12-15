@@ -326,7 +326,7 @@ print(f"Expected output of shape: {expected_output.shape}")
 
     Output distribution is a: WrappingTorchDist(Independent(Normal(loc: torch.Size([32, 2]), scale: torch.Size([32, 2])), 1)) 
     
-    Output samples of shape: torch.Size([21, 32, 2]) 
+    Output samples of shape: torch.Size([32, 21, 2]) 
     
     Expected output of shape: torch.Size([32, 2])
 
